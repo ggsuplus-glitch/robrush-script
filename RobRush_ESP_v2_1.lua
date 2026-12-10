@@ -93,7 +93,7 @@ local cfg = {
     showCriminal = true,
     showUnknown  = true,
 
-    maxDistance   = 1500,
+    maxDistance   = 4000,
     lineThickness = 1.4,
     textSize      = 14,
 
@@ -441,10 +441,16 @@ local function drawPlayer(player, state)
     end
     local color = COLORS[role] or COLORS.Unknown
 
-    local fadeStart = cfg.maxDistance * 0.75
+    -- Fade window used to start at 75% of maxDistance and dim to 25% alpha
+    -- at the edge. That was barely noticeable at the old 600-stud default,
+    -- but at 4000+ it meant a huge chunk of the draw range rendered at a
+    -- quarter opacity — long-range ESP would look washed-out/barely-there
+    -- right when you asked for more of it. Narrower fade window, higher
+    -- floor: still a depth cue near the very edge, not a near-vanish.
+    local fadeStart = cfg.maxDistance * 0.92
     local alpha = 1
     if distance > fadeStart then
-        alpha = math.clamp(1 - (distance - fadeStart) / (cfg.maxDistance - fadeStart), 0.25, 1)
+        alpha = math.clamp(1 - (distance - fadeStart) / (cfg.maxDistance - fadeStart), 0.55, 1)
     end
     local thickness = cfg.lineThickness * math.max(0.6, alpha)
 
@@ -1704,7 +1710,7 @@ addCheckbox(visuals, vy, "Highlight (team-color outline)", function() return cfg
 addCheckbox(visuals, vy, "Draw FOV (Aimbot)", function() return cfg.drawFovAimbot end, function(v) cfg.drawFovAimbot = v end); vy = vy + 28
 addCheckbox(visuals, vy, "Draw FOV (Silent Aim)", function() return cfg.drawFovSilent end, function(v) cfg.drawFovSilent = v end); vy = vy + 34
 
-addSlider(visuals, vy, "Max distance", 50, 5000, function() return cfg.maxDistance end,
+addSlider(visuals, vy, "Max distance", 50, 15000, function() return cfg.maxDistance end,
     function(v) cfg.maxDistance = math.floor(v) end, "m")
 vy = vy + 56
 addSlider(visuals, vy, "Line thickness", 1, 4, function() return cfg.lineThickness end,
