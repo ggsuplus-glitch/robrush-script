@@ -69,6 +69,7 @@ pcall(function()
 end)
 
 local ACCENT = Color3.fromRGB(140, 92, 246)
+local SILENT_ACCENT = Color3.fromRGB(255, 130, 60)
 
 local COLORS = {
     Citizen  = Color3.fromRGB(255, 255, 255),
@@ -97,6 +98,15 @@ local cfg = {
     textSize      = 14,
 
     highlights = true,
+
+    -- Separate toggles since you may want the ring visible as feedback in
+    -- one mode but hidden in the other (a visible FOV circle while silent
+    -- aiming somewhat defeats "silent"). Both default on; purple ring for
+    -- the hard-lock aimbot, orange for silent aim, drawn one at a time since
+    -- the two modes are already mutually exclusive via the Silent aim
+    -- checkbox.
+    drawFovAimbot = true,
+    drawFovSilent = true,
 
     maxTargets = 8,
     espHz      = 24,
@@ -757,6 +767,7 @@ local function silentSetup()
     if not root then
         return nil
     end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
     -- Kept for bookkeeping only now, never required: some games' shoot
     -- logic may check the equipped Tool, so we still track it when one
     -- exists, but rotation no longer waits on it being present.
@@ -764,7 +775,20 @@ local function silentSetup()
     pcall(function()
         heldTool = character:FindFirstChildOfClass("Tool")
     end)
-    return { root = root, tool = silentTool or heldTool }
+    return { root = root, humanoid = humanoid, tool = silentTool or heldTool }
+end
+
+-- Humanoid.AutoRotate is Roblox's own "always face the camera" behavior,
+-- recomputed on physics step (not render step like our write), so it fights
+-- and usually wins the very next tick after we rotate the root ourselves.
+-- Tracked here so it's always restored once we stop steering, never left
+-- stuck off.
+local autoRotateDisabledHumanoid = nil
+local function restoreAutoRotate()
+    if autoRotateDisabledHumanoid then
+        pcall(function() autoRotateDisabledHumanoid.AutoRotate = true end)
+        autoRotateDisabledHumanoid = nil
+    end
 end
 
 local function silentStep(target)
@@ -792,6 +816,12 @@ local function silentStep(target)
         if chance < 100 and math.random() * 100 > chance then
             return
         end
+        if kit.humanoid and kit.humanoid.AutoRotate then
+            kit.humanoid.AutoRotate = false
+        end
+        if kit.humanoid then
+            autoRotateDisabledHumanoid = kit.humanoid
+        end
         -- HumanoidRootPart, not UpperTorso/Torso: those limbs are held by a
         -- Motor6D joint anchored to the root, so a direct CFrame write there
         -- gets overwritten by the engine's own joint solve almost
@@ -814,6 +844,7 @@ end
 
 local function aimStep()
     if not (cfg.aimEnabled and aimHeld) then
+        restoreAutoRotate()
         return
     end
     if cfg.aimMouseControl and os.clock() - lastMouseMove < cfg.aimMouseDelay then
@@ -822,12 +853,16 @@ local function aimStep()
     local target = aimPosition()
     if not target then
         silentTarget = nil
+        restoreAutoRotate()
         return
     end
     if cfg.silentAim then
         silentStep(target)
         return
     end
+    -- Not in silent mode this frame: make sure a prior silent session isn't
+    -- still holding AutoRotate off.
+    restoreAutoRotate()
     local camera = Workspace.CurrentCamera
     if not camera then
         return
@@ -912,11 +947,18 @@ local function step()
     pcall(applyWalkSpeed)
 
     if aimFovCircle then
-        if cfg.aimEnabled then
+        -- Only one ring is ever relevant at a time since Silent aim is a
+        -- single on/off mode, but which ring that is (and its color) depends
+        -- on which checkbox is on for the active mode.
+        local wantFov = cfg.aimEnabled and (
+            (cfg.silentAim and cfg.drawFovSilent) or
+            (not cfg.silentAim and cfg.drawFovAimbot)
+        )
+        if wantFov then
             local viewport = Camera.ViewportSize
             set(aimFovCircle, "Position", Vector2.new(viewport.X * 0.5, viewport.Y * 0.5))
             set(aimFovCircle, "Radius", cfg.aimFov)
-            set(aimFovCircle, "Color", ACCENT)
+            set(aimFovCircle, "Color", cfg.silentAim and SILENT_ACCENT or ACCENT)
             set(aimFovCircle, "Transparency", 0)
             set(aimFovCircle, "Visible", true)
         else
@@ -1658,7 +1700,9 @@ addCheckbox(visuals, vy, "Job tag", function() return cfg.roleTag end, function(
 addCheckbox(visuals, vy, "Distance", function() return cfg.distance end, function(v) cfg.distance = v end); vy = vy + 28
 addCheckbox(visuals, vy, "Box", function() return cfg.boxes end, function(v) cfg.boxes = v end); vy = vy + 28
 addCheckbox(visuals, vy, "Snapline", function() return cfg.snaplines end, function(v) cfg.snaplines = v end); vy = vy + 28
-addCheckbox(visuals, vy, "Highlight (team-color outline)", function() return cfg.highlights end, function(v) cfg.highlights = v end); vy = vy + 34
+addCheckbox(visuals, vy, "Highlight (team-color outline)", function() return cfg.highlights end, function(v) cfg.highlights = v end); vy = vy + 28
+addCheckbox(visuals, vy, "Draw FOV (Aimbot)", function() return cfg.drawFovAimbot end, function(v) cfg.drawFovAimbot = v end); vy = vy + 28
+addCheckbox(visuals, vy, "Draw FOV (Silent Aim)", function() return cfg.drawFovSilent end, function(v) cfg.drawFovSilent = v end); vy = vy + 34
 
 addSlider(visuals, vy, "Max distance", 50, 5000, function() return cfg.maxDistance end,
     function(v) cfg.maxDistance = math.floor(v) end, "m")
@@ -1930,6 +1974,7 @@ end
 
 local function unload()
     cfg.enabled = false
+    restoreAutoRotate()
     for player, state in pairs(states) do
         destroyState(state)
         states[player] = nil
