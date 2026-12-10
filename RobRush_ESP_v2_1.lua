@@ -92,7 +92,7 @@ local cfg = {
     showCriminal = true,
     showUnknown  = true,
 
-    maxDistance   = 600,
+    maxDistance   = 1500,
     lineThickness = 1.4,
     textSize      = 14,
 
@@ -754,18 +754,17 @@ local function silentSetup()
         return nil
     end
     local root = character:FindFirstChild("HumanoidRootPart")
-    local head = character:FindFirstChild("Head")
-    local chest = character:FindFirstChild("UpperTorso")
-        or character:FindFirstChild("Torso")
-        or root
-    if not head then
+    if not root then
         return nil
     end
+    -- Kept for bookkeeping only now, never required: some games' shoot
+    -- logic may check the equipped Tool, so we still track it when one
+    -- exists, but rotation no longer waits on it being present.
     local heldTool = nil
     pcall(function()
         heldTool = character:FindFirstChildOfClass("Tool")
     end)
-    return { head = head, chest = chest, tool = silentTool or heldTool }
+    return { root = root, tool = silentTool or heldTool }
 end
 
 local function silentStep(target)
@@ -775,10 +774,13 @@ local function silentStep(target)
     end
     local ok = pcall(function()
         local kit = silentSetup()
-        if not kit or not kit.tool then
+        -- Used to also require kit.tool before rotating anything: that made
+        -- this a no-op in any game whose guns aren't literal Roblox Tool
+        -- instances. Rotation now only needs the character to exist.
+        if not kit then
             return
         end
-        local origin = kit.head.Position
+        local origin = kit.root.Position
         local resolved = target - origin
         if resolved.Magnitude < 1 then
             return
@@ -790,15 +792,19 @@ local function silentStep(target)
         if chance < 100 and math.random() * 100 > chance then
             return
         end
-        if kit.tool:IsA("Tool") then
-            local handle = kit.tool:FindFirstChild("Handle")
-            if handle then
-                kit.chest.CFrame = CFrame.lookAt(kit.chest.Position, target)
-            end
-            if kit.tool == silentTool or kit.tool:GetAttribute("ManualGun") then
-                silentTool = kit.tool
-            end
+        -- HumanoidRootPart, not UpperTorso/Torso: those limbs are held by a
+        -- Motor6D joint anchored to the root, so a direct CFrame write there
+        -- gets overwritten by the engine's own joint solve almost
+        -- immediately. The root has no such joint above it. Yaw only (flatten
+        -- target to the root's own height) so the character doesn't tip
+        -- forward/back aiming up or down, which Humanoid fights even harder.
+        local flatTarget = Vector3.new(target.X, origin.Y, target.Z)
+        if (flatTarget - origin).Magnitude > 0.1 then
+            kit.root.CFrame = CFrame.lookAt(origin, flatTarget)
         else
+            kit.root.CFrame = CFrame.lookAt(origin, target)
+        end
+        if kit.tool then
             silentTool = kit.tool
         end
         silentTarget = target
@@ -1654,7 +1660,7 @@ addCheckbox(visuals, vy, "Box", function() return cfg.boxes end, function(v) cfg
 addCheckbox(visuals, vy, "Snapline", function() return cfg.snaplines end, function(v) cfg.snaplines = v end); vy = vy + 28
 addCheckbox(visuals, vy, "Highlight (team-color outline)", function() return cfg.highlights end, function(v) cfg.highlights = v end); vy = vy + 34
 
-addSlider(visuals, vy, "Max distance", 50, 2000, function() return cfg.maxDistance end,
+addSlider(visuals, vy, "Max distance", 50, 5000, function() return cfg.maxDistance end,
     function(v) cfg.maxDistance = math.floor(v) end, "m")
 vy = vy + 56
 addSlider(visuals, vy, "Line thickness", 1, 4, function() return cfg.lineThickness end,
