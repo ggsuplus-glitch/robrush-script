@@ -137,14 +137,6 @@ local cfg = {
     highJumpPower  = 100,
     floatActive    = false,
     floatSpeed     = 20,
-    spinActive     = false,
-    spinSpeed      = 360,   -- degrees per second
-    noWallCamActive   = false,
-    noWallCamDistance = 10, -- studs; adjustable live with the scroll wheel while active
-
-    -- Visuals tab
-    fovActive = false,
-    fovValue  = 70,         -- Roblox's own default is 70
 
     menuKey   = Enum.KeyCode.Insert,
     unloadKey = Enum.KeyCode.Delete,
@@ -920,6 +912,12 @@ local function aimStep()
     end)
 end
 
+pcall(function()
+    RunService:BindToRenderStep("RobRushAim", Enum.RenderPriority.Camera.Value + 1, function()
+        pcall(aimStep)
+    end)
+end)
+
 local lastEsp, spent = 0, 0
 
 local espWarm = false
@@ -1061,153 +1059,6 @@ local function teleportBy(amount)
     end)
 end
 
--- Same seated/not-seated split as teleportBy, different direction logic:
--- a vehicle moves along its own facing (camera could be pointed anywhere
--- while driving), on foot it moves along the camera's facing flattened to
--- horizontal, since that's what you're actually aiming at on screen and
--- flattening keeps you from diving into the ground or flying off looking
--- up/down.
-local function teleportForward()
-    pcall(function()
-        local target = getTeleportTarget()
-        if not target then
-            return
-        end
-        local distance = cfg.teleportStep
-        if target.kind == "model" then
-            local model = target.object
-            local okPivot, currentCFrame = pcall(function() return model:GetPivot() end)
-            if not okPivot then
-                currentCFrame = model.PrimaryPart and model.PrimaryPart.CFrame
-            end
-            if currentCFrame then
-                local moved = currentCFrame + currentCFrame.LookVector * distance
-                local didPivot = pcall(function() model:PivotTo(moved) end)
-                if not didPivot and model.PrimaryPart then
-                    pcall(function() model:SetPrimaryPartCFrame(moved) end)
-                end
-            end
-        else
-            local part = target.object
-            local look = (Camera and Camera.CFrame.LookVector) or part.CFrame.LookVector
-            local flatLook = Vector3.new(look.X, 0, look.Z)
-            if flatLook.Magnitude > 0.001 then
-                flatLook = flatLook.Unit
-            else
-                flatLook = part.CFrame.LookVector
-            end
-            part.CFrame = part.CFrame + flatLook * distance
-        end
-    end)
-end
-
--- Spin bot: rotates the camera around its own current position every frame.
--- Written as camera.CFrame * delta (local-space rotation), not a fresh
--- CFrame.Angles from scratch, so it keeps spinning from wherever the camera
--- currently points rather than snapping to a fixed orientation first.
-local function applySpinBot(dt)
-    if not cfg.spinActive then
-        return
-    end
-    local camera = Workspace.CurrentCamera
-    if not camera then
-        return
-    end
-    pcall(function()
-        camera.CFrame = camera.CFrame * CFrame.Angles(0, math.rad(cfg.spinSpeed) * dt, 0)
-    end)
-end
-
--- FOV changer. Original value captured on first enable and restored the
--- moment it's turned off (and on unload), so disabling it hands the camera
--- back exactly as the game had it, not some other value.
-local originalFov = nil
-local function applyFovChanger()
-    local camera = Workspace.CurrentCamera
-    if not camera then
-        return
-    end
-    if cfg.fovActive then
-        if originalFov == nil then
-            originalFov = camera.FieldOfView
-        end
-        local want = math.clamp(cfg.fovValue, 1, 120)
-        if math.abs(camera.FieldOfView - want) > 0.01 then
-            pcall(function() camera.FieldOfView = want end)
-        end
-    elseif originalFov ~= nil then
-        pcall(function() camera.FieldOfView = originalFov end)
-        originalFov = nil
-    end
-end
-
--- No-wall-clip camera. See the comment above cfg.noWallCamActive's UI row
--- for the trade-off: this replaces Roblox's own camera control outright
--- while active (CameraType.Scriptable), with a plain orbit camera that has
--- no wall-shortening logic at all, so it clips THROUGH geometry instead of
--- pushing into your head. Yaw/pitch/distance are read live off mouse
--- movement and scroll wheel, wired in the InputChanged handler below.
-local camYaw, camPitch = 0, 0
-local camStateInit = false
-
-local function captureCamStateOnce()
-    if camStateInit then
-        return
-    end
-    camStateInit = true
-    pcall(function()
-        local camera = Workspace.CurrentCamera
-        local character = LocalPlayer and LocalPlayer.Character
-        local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not (camera and root) then
-            return
-        end
-        local offset = camera.CFrame.Position - root.Position
-        cfg.noWallCamDistance = math.clamp(offset.Magnitude, 4, 60)
-        local flat = Vector3.new(offset.X, 0, offset.Z)
-        if flat.Magnitude > 0.01 then
-            camYaw = math.atan2(flat.X, flat.Z)
-        end
-        camPitch = math.asin(math.clamp(offset.Y / math.max(offset.Magnitude, 0.01), -0.99, 0.99))
-    end)
-end
-
-local function applyNoWallCam()
-    local camera = Workspace.CurrentCamera
-    if not camera then
-        return
-    end
-    if not cfg.noWallCamActive then
-        if camera.CameraType == Enum.CameraType.Scriptable then
-            pcall(function() camera.CameraType = Enum.CameraType.Custom end)
-        end
-        pcall(function() UserInputService.MouseBehavior = Enum.MouseBehavior.Default end)
-        camStateInit = false
-        return
-    end
-    local character = LocalPlayer and LocalPlayer.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not root then
-        return
-    end
-    captureCamStateOnce()
-    pcall(function()
-        UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-        if camera.CameraType ~= Enum.CameraType.Scriptable then
-            camera.CameraType = Enum.CameraType.Scriptable
-        end
-        camPitch = math.clamp(camPitch, -1.4, 1.4)
-        local distance = math.clamp(cfg.noWallCamDistance, 2, 100)
-        local anchor = root.Position + Vector3.new(0, 1.5, 0)
-        local offset = Vector3.new(
-            math.sin(camYaw) * math.cos(camPitch),
-            math.sin(camPitch),
-            math.cos(camYaw) * math.cos(camPitch)
-        ) * distance
-        camera.CFrame = CFrame.new(anchor + offset, anchor)
-    end)
-end
-
 -- GATED, on purpose: no known remote/function for Rob Rush's actual
 -- loot-bag pickup. Guessing a remote name here would either silently do
 -- nothing or throw, and either way you'd have no way to tell this part
@@ -1225,17 +1076,6 @@ local function takeAllFromBag()
     pcall(boot, "takeAllFromBag: no remote configured yet")
 end
 
--- Bound after aimStep AND applySpinBot are both defined above: this fires
--- at Camera priority + 1 specifically so camera writes here land after
--- Roblox's own camera update for the frame instead of being overwritten by
--- it, same reason the aimbot's hard-lock needs this exact priority.
-pcall(function()
-    RunService:BindToRenderStep("RobRushAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
-        pcall(aimStep)
-        pcall(applySpinBot, dt)
-    end)
-end)
-
 local function step()
     Camera = Workspace.CurrentCamera or Camera
     if not Camera then
@@ -1249,8 +1089,6 @@ local function step()
     pcall(applyWalkSpeed)
     pcall(applyHighJump)
     pcall(applyFloat)
-    pcall(applyFovChanger)
-    pcall(applyNoWallCam)
 
     if aimFovCircle then
         -- Only one ring is ever relevant at a time since Silent aim is a
@@ -2047,12 +1885,6 @@ addSlider(visuals, vy, "Line thickness", 1, 4, function() return cfg.lineThickne
 vy = vy + 56
 addSlider(visuals, vy, "Text size", 10, 22, function() return cfg.textSize end,
     function(v) cfg.textSize = math.floor(v) end, "px")
-vy = vy + 56
-
-addCheckbox(visuals, vy, "Custom FOV", function() return cfg.fovActive end, function(v) cfg.fovActive = v end)
-vy = vy + 56
-addSlider(visuals, vy, "FOV", 10, 120, function() return cfg.fovValue end,
-    function(v) cfg.fovValue = math.floor(v) end, "°")
 vy = vy + 34
 
 local exploitPage = pages.Exploit
@@ -2065,8 +1897,6 @@ ey = ey + 56
 addButton(exploitPage, ey, "Teleport Up", function() teleportBy(cfg.teleportStep) end)
 ey = ey + 38
 addButton(exploitPage, ey, "Teleport Down", function() teleportBy(-cfg.teleportStep) end)
-ey = ey + 38
-addButton(exploitPage, ey, "Teleport Forward", teleportForward)
 ey = ey + 44
 child("TextLabel", {
     Size = UDim2.new(1, -48, 0, 32),
@@ -2113,30 +1943,6 @@ ey = ey + 46
 
 addButton(exploitPage, ey, "Take all (bag) — not wired up yet", takeAllFromBag)
 ey = ey + 44
-
-addCheckbox(exploitPage, ey, "Spin bot", function() return cfg.spinActive end, function(v) cfg.spinActive = v end)
-ey = ey + 56
-addSlider(exploitPage, ey, "Spin speed", 30, 1800, function() return cfg.spinSpeed end,
-    function(v) cfg.spinSpeed = math.floor(v) end, "°/s")
-ey = ey + 44
-
-addCheckbox(exploitPage, ey, "Disable wall camera clip",
-    function() return cfg.noWallCamActive end,
-    function(v) cfg.noWallCamActive = v end)
-ey = ey + 44
-child("TextLabel", {
-    Size = UDim2.new(1, -48, 0, 60),
-    Position = UDim2.fromOffset(24, ey),
-    BackgroundTransparency = 1,
-    Text = "Takes the camera over fully while on: mouse looks around, scroll zooms, and it has no wall collision at all — it clips through geometry instead of pushing into your head. Turning it off hands the camera straight back to Roblox.",
-    TextSize = 11,
-    Font = Enum.Font.Gotham,
-    TextColor3 = UI.textFaint,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    TextYAlignment = Enum.TextYAlignment.Top,
-    TextWrapped = true,
-}, exploitPage)
-ey = ey + 70
 
 local aimPage = pages.Aimbot
 pageHeader(aimPage, "Aimbot", "Hold the aim input to lock; move the mouse to steer when the checkbox is on")
@@ -2382,10 +2188,6 @@ end
 local function unload()
     cfg.enabled = false
     restoreAutoRotate()
-    cfg.fovActive = false
-    pcall(applyFovChanger)
-    cfg.noWallCamActive = false
-    pcall(applyNoWallCam)
     for player, state in pairs(states) do
         destroyState(state)
         states[player] = nil
@@ -2539,20 +2341,9 @@ track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
 end))
 
 track(UserInputService.InputChanged:Connect(function(input)
-    pcall(function()
-        if not input then
-            return
-        end
-        if input.UserInputType == Enum.UserInputType.MouseMovement then
-            lastMouseMove = os.clock()
-            if cfg.noWallCamActive then
-                camYaw = camYaw - input.Delta.X * 0.0035
-                camPitch = math.clamp(camPitch - input.Delta.Y * 0.0035, -1.4, 1.4)
-            end
-        elseif cfg.noWallCamActive and input.UserInputType == Enum.UserInputType.MouseWheel then
-            cfg.noWallCamDistance = math.clamp(cfg.noWallCamDistance - input.Position.Z * 2, 2, 100)
-        end
-    end)
+    if input and input.UserInputType == Enum.UserInputType.MouseMovement then
+        lastMouseMove = os.clock()
+    end
 end))
 
 track(UserInputService.InputEnded:Connect(function(input)
