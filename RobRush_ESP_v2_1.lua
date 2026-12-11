@@ -1229,7 +1229,6 @@ local function stroke(parent, color, thickness)
     child("UIStroke", { Color = color, Thickness = thickness or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, parent)
 end
 
-local coreGui = game:GetService("CoreGui")
 local guiParent = guiRoot()
 
 local function buildGui()
@@ -1954,8 +1953,8 @@ addCheckbox(aimPage, ay, "Team check", function() return cfg.aimTeam end, functi
 addCheckbox(aimPage, ay, "Wall check", function() return cfg.aimWalls end, function(v) cfg.aimWalls = v end); ay = ay + 28
 addCheckbox(aimPage, ay, "Draw FOV circle on screen", function() return cfg.drawFovAimbot end, function(v) cfg.drawFovAimbot = v end); ay = ay + 34
 
-local aimRow
-aimRow, aimValue = addKeybind(aimPage, ay, "Aim input",
+local _
+_, aimValue = addKeybind(aimPage, ay, "Aim input",
     function() return cfg.aimButton end,
     function(v) cfg.aimButton = v end,
     aimButtonLabel)
