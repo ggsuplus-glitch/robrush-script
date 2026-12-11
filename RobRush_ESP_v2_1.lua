@@ -131,6 +131,13 @@ local cfg = {
     walkSpeed   = 16,
     walkActive  = false,
 
+    -- Exploit tab
+    teleportStep   = 15,
+    highJumpActive = false,
+    highJumpPower  = 100,
+    floatActive    = false,
+    floatSpeed     = 20,
+
     menuKey   = Enum.KeyCode.Insert,
     unloadKey = Enum.KeyCode.Delete,
 }
@@ -934,10 +941,139 @@ local function applyWalkSpeed()
     if not humanoid then
         return
     end
-    local want = math.clamp(cfg.walkSpeed, 8, 200)
+    -- Cap raised 200 -> 400: "fast move/fast speed" implies more headroom
+    -- than the old default-feel cap gave.
+    local want = math.clamp(cfg.walkSpeed, 8, 400)
     if humanoid.WalkSpeed ~= want then
         humanoid.WalkSpeed = want
     end
+end
+
+local function applyHighJump()
+    if not cfg.highJumpActive then
+        return
+    end
+    local character = LocalPlayer and LocalPlayer.Character
+    if not character then
+        return
+    end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then
+        return
+    end
+    -- UseJumpPower must be true for JumpPower (rather than JumpHeight) to
+    -- take effect; set defensively since not every rig/Roblox build is
+    -- guaranteed to expose it the same way.
+    pcall(function() humanoid.UseJumpPower = true end)
+    local want = math.clamp(cfg.highJumpPower, 50, 1000)
+    if humanoid.JumpPower ~= want then
+        pcall(function() humanoid.JumpPower = want end)
+    end
+end
+
+-- Float: zero out vertical velocity every frame so gravity never
+-- accumulates, which is enough to hover in place. Space rises, Ctrl
+-- descends, release both to hold altitude. No explicit "turn gravity back
+-- on" cleanup needed elsewhere, unlike AutoRotate: the moment this stops
+-- running, nothing is fighting gravity anymore and it just resumes on its
+-- own the very next physics step.
+local function applyFloat()
+    if not cfg.floatActive then
+        return
+    end
+    local character = LocalPlayer and LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then
+        return
+    end
+    pcall(function()
+        local vel = root.AssemblyLinearVelocity
+        local rising = UserInputService:IsKeyDown(Enum.KeyCode.Space)
+        local descending = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+            or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+        local vertical = 0
+        if rising then
+            vertical = cfg.floatSpeed
+        elseif descending then
+            vertical = -cfg.floatSpeed
+        end
+        root.AssemblyLinearVelocity = Vector3.new(vel.X, vertical, vel.Z)
+    end)
+end
+
+-- Teleport. If you're seated (a car), HumanoidRootPart is welded to the
+-- seat — a direct CFrame write there gets overwritten by the weld almost
+-- immediately, same family of problem as the UpperTorso/Motor6D issue from
+-- silent aim. So when seated, this moves the vehicle model instead (or the
+-- seat part itself if it isn't inside a Model). One real limit I can't
+-- remove from here: if Rob Rush's cars re-sync their own position from the
+-- server every frame or on a timer, a client-side move can get snapped back
+-- regardless of which part gets moved — that's the same category of fight
+-- as AutoRotate, just possibly happening server-side instead, which no
+-- client-only teleport can out-run.
+local function getTeleportTarget()
+    local character = LocalPlayer and LocalPlayer.Character
+    if not character then
+        return nil
+    end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not root then
+        return nil
+    end
+    local seatPart = humanoid and humanoid.SeatPart
+    if seatPart then
+        local vehicleModel = seatPart:FindFirstAncestorOfClass("Model")
+        if vehicleModel then
+            return { kind = "model", object = vehicleModel }
+        end
+        return { kind = "part", object = seatPart }
+    end
+    return { kind = "part", object = root }
+end
+
+local function teleportBy(amount)
+    pcall(function()
+        local target = getTeleportTarget()
+        if not target then
+            return
+        end
+        local offset = Vector3.new(0, amount, 0)
+        if target.kind == "model" then
+            local model = target.object
+            local okPivot, currentCFrame = pcall(function() return model:GetPivot() end)
+            if not okPivot then
+                currentCFrame = model.PrimaryPart and model.PrimaryPart.CFrame
+            end
+            if currentCFrame then
+                local moved = currentCFrame + offset
+                local didPivot = pcall(function() model:PivotTo(moved) end)
+                if not didPivot and model.PrimaryPart then
+                    pcall(function() model:SetPrimaryPartCFrame(moved) end)
+                end
+            end
+        else
+            local part = target.object
+            part.CFrame = part.CFrame + offset
+        end
+    end)
+end
+
+-- GATED, on purpose: no known remote/function for Rob Rush's actual
+-- loot-bag pickup. Guessing a remote name here would either silently do
+-- nothing or throw, and either way you'd have no way to tell this part
+-- isn't real from one that is. This stays a visible stub until you (or a
+-- remote-spy tool, or the game's own LocalScripts) can hand me the actual
+-- RemoteEvent/RemoteFunction name and its arguments.
+local function takeAllFromBag()
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "Take all (bag)",
+            Text = "Not wired up — needs the real remote name/args first. See chat.",
+            Duration = 6,
+        })
+    end)
+    pcall(boot, "takeAllFromBag: no remote configured yet")
 end
 
 local function step()
@@ -951,6 +1087,8 @@ local function step()
     end
 
     pcall(applyWalkSpeed)
+    pcall(applyHighJump)
+    pcall(applyFloat)
 
     if aimFovCircle then
         -- Only one ring is ever relevant at a time since Silent aim is a
@@ -1316,7 +1454,7 @@ function switchTab(name)
     activeTab = name
 end
 
-local tabNames = { "Aimbot", "Visuals", "Roles", "Settings" }
+local tabNames = { "Aimbot", "Visuals", "Exploit", "Roles", "Settings" }
 local tabWidth = 78
 local tabStart = PANEL_W - 20 - tabWidth * #tabNames
 
@@ -1349,12 +1487,20 @@ for index, name in ipairs(tabNames) do
         if activeTab ~= name then label.TextColor3 = UI.textDim end
     end)
 
-    pages[name] = child("Frame", {
+    -- ScrollingFrame, not Frame: Visuals was already running close to the
+    -- panel's fixed height before Exploit added a fifth tab's worth of
+    -- content on top of it. AutomaticCanvasSize measures the real content
+    -- height itself, so nothing has to manually track a final Y per page.
+    pages[name] = child("ScrollingFrame", {
         Name = name,
         Size = UDim2.fromScale(1, 1),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         Visible = false,
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 5,
+        ScrollBarImageColor3 = UI.accent,
     }, content)
 end
 
@@ -1617,6 +1763,29 @@ local function addChoice(page, y, label, options, get, set)
     return row
 end
 
+-- A plain one-shot action button: no stored value, just fires onClick.
+-- Used for Teleport Up/Down and the bag stub, where there's nothing to
+-- toggle or slide, only a thing to do once per click.
+local function addButton(page, y, label, onClick)
+    local row = child("TextButton", {
+        Size = UDim2.new(1, -48, 0, 30),
+        Position = UDim2.fromOffset(24, y),
+        BackgroundColor3 = UI.accentDim,
+        BorderSizePixel = 0,
+        Text = label,
+        TextSize = 13,
+        Font = Enum.Font.GothamMedium,
+        TextColor3 = UI.text,
+        AutoButtonColor = true,
+    }, page)
+    child("UICorner", { CornerRadius = UDim.new(0, 5) }, row)
+    row.MouseButton1Down:Connect(function() dragVeto = true end)
+    row.MouseButton1Click:Connect(function()
+        pcall(onClick)
+    end)
+    return row
+end
+
 local function sidebarLabel(text, y)
     child("TextLabel", {
         Size = UDim2.new(1, -32, 0, 16),
@@ -1707,7 +1876,6 @@ addCheckbox(visuals, vy, "Distance", function() return cfg.distance end, functio
 addCheckbox(visuals, vy, "Box", function() return cfg.boxes end, function(v) cfg.boxes = v end); vy = vy + 28
 addCheckbox(visuals, vy, "Snapline", function() return cfg.snaplines end, function(v) cfg.snaplines = v end); vy = vy + 28
 addCheckbox(visuals, vy, "Highlight (team-color outline)", function() return cfg.highlights end, function(v) cfg.highlights = v end); vy = vy + 28
-addCheckbox(visuals, vy, "Draw FOV (Aimbot)", function() return cfg.drawFovAimbot end, function(v) cfg.drawFovAimbot = v end); vy = vy + 28
 addCheckbox(visuals, vy, "Draw FOV (Silent Aim)", function() return cfg.drawFovSilent end, function(v) cfg.drawFovSilent = v end); vy = vy + 34
 
 addSlider(visuals, vy, "Max distance", 50, 15000, function() return cfg.maxDistance end,
@@ -1718,25 +1886,64 @@ addSlider(visuals, vy, "Line thickness", 1, 4, function() return cfg.lineThickne
 vy = vy + 56
 addSlider(visuals, vy, "Text size", 10, 22, function() return cfg.textSize end,
     function(v) cfg.textSize = math.floor(v) end, "px")
-vy = vy + 56
-addCheckbox(visuals, vy, "Fast walk",
-    function() return cfg.walkActive end,
-    function(v) cfg.walkActive = v end)
-vy = vy + 56
-addSlider(visuals, vy, "Walk speed", 16, 200, function() return cfg.walkSpeed end,
-    function(v) cfg.walkSpeed = math.floor(v) end, "")
 vy = vy + 34
+
+local exploitPage = pages.Exploit
+pageHeader(exploitPage, "Exploit", "Movement, jump, float, teleport, and bag loot")
+
+local ey = 62
+addSlider(exploitPage, ey, "Teleport step", 1, 200, function() return cfg.teleportStep end,
+    function(v) cfg.teleportStep = math.floor(v) end, " studs")
+ey = ey + 56
+addButton(exploitPage, ey, "Teleport Up", function() teleportBy(cfg.teleportStep) end)
+ey = ey + 38
+addButton(exploitPage, ey, "Teleport Down", function() teleportBy(-cfg.teleportStep) end)
+ey = ey + 44
 child("TextLabel", {
-    Size = UDim2.new(1, -48, 0, 34),
+    Size = UDim2.new(1, -48, 0, 32),
+    Position = UDim2.fromOffset(24, ey),
     BackgroundTransparency = 1,
-    Text = "Fast walk rewrites your own Humanoid.WalkSpeed; the server still owns your position.",
+    Text = "Works seated in a car: moves the vehicle instead of your welded character. See the comment in the script for the one case this can't out-run.",
     TextSize = 11,
     Font = Enum.Font.Gotham,
     TextColor3 = UI.textFaint,
     TextXAlignment = Enum.TextXAlignment.Left,
     TextYAlignment = Enum.TextYAlignment.Top,
     TextWrapped = true,
-}, visuals)
+}, exploitPage)
+ey = ey + 46
+
+addCheckbox(exploitPage, ey, "Fast move", function() return cfg.walkActive end, function(v) cfg.walkActive = v end)
+ey = ey + 56
+addSlider(exploitPage, ey, "Move speed", 16, 400, function() return cfg.walkSpeed end,
+    function(v) cfg.walkSpeed = math.floor(v) end, "")
+ey = ey + 56
+
+addCheckbox(exploitPage, ey, "High jump", function() return cfg.highJumpActive end, function(v) cfg.highJumpActive = v end)
+ey = ey + 56
+addSlider(exploitPage, ey, "Jump power", 50, 500, function() return cfg.highJumpPower end,
+    function(v) cfg.highJumpPower = math.floor(v) end, "")
+ey = ey + 56
+
+addCheckbox(exploitPage, ey, "Float", function() return cfg.floatActive end, function(v) cfg.floatActive = v end)
+ey = ey + 56
+addSlider(exploitPage, ey, "Float speed", 5, 60, function() return cfg.floatSpeed end,
+    function(v) cfg.floatSpeed = math.floor(v) end, "")
+ey = ey + 34
+child("TextLabel", {
+    Size = UDim2.new(1, -48, 0, 20),
+    Position = UDim2.fromOffset(24, ey),
+    BackgroundTransparency = 1,
+    Text = "While floating: Space rises, Ctrl/Shift descends, release both to hover in place.",
+    TextSize = 11,
+    Font = Enum.Font.Gotham,
+    TextColor3 = UI.textFaint,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, exploitPage)
+ey = ey + 46
+
+addButton(exploitPage, ey, "Take all (bag) — not wired up yet", takeAllFromBag)
+ey = ey + 44
 
 local aimPage = pages.Aimbot
 pageHeader(aimPage, "Aimbot", "Hold the aim input to lock; move the mouse to steer when the checkbox is on")
@@ -1744,7 +1951,8 @@ pageHeader(aimPage, "Aimbot", "Hold the aim input to lock; move the mouse to ste
 local ay = 62
 addCheckbox(aimPage, ay, "Enabled", function() return cfg.aimEnabled end, function(v) cfg.aimEnabled = v end); ay = ay + 28
 addCheckbox(aimPage, ay, "Team check", function() return cfg.aimTeam end, function(v) cfg.aimTeam = v end); ay = ay + 28
-addCheckbox(aimPage, ay, "Wall check", function() return cfg.aimWalls end, function(v) cfg.aimWalls = v end); ay = ay + 34
+addCheckbox(aimPage, ay, "Wall check", function() return cfg.aimWalls end, function(v) cfg.aimWalls = v end); ay = ay + 28
+addCheckbox(aimPage, ay, "Draw FOV circle on screen", function() return cfg.drawFovAimbot end, function(v) cfg.drawFovAimbot = v end); ay = ay + 34
 
 local aimRow
 aimRow, aimValue = addKeybind(aimPage, ay, "Aim input",
